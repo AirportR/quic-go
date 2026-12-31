@@ -21,7 +21,8 @@ type FrameParser struct {
 
 	// To avoid allocating when parsing, keep a single ACK frame struct.
 	// It is used over and over again.
-	ackFrame *AckFrame
+	ackFrame      *AckFrame
+	datagramFrame DatagramFrame
 }
 
 // NewFrameParser creates a new frame parser.
@@ -106,7 +107,8 @@ func (p *FrameParser) ParseAckFrame(frameType FrameType, data []byte, encLevel p
 }
 
 func (p *FrameParser) ParseDatagramFrame(frameType FrameType, data []byte, v protocol.Version) (*DatagramFrame, int, error) {
-	f, l, err := parseDatagramFrame(data, frameType, v)
+	// Borrowed until the next frame. The queue takes an owned copy synchronously.
+	f, l, err := readDatagramFrame(&p.datagramFrame, data, frameType)
 	if err != nil {
 		return nil, 0, &qerr.TransportError{
 			ErrorCode:    qerr.FrameEncodingError,

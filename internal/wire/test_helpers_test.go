@@ -30,3 +30,7 @@ func setupLogTest(t *testing.T, buf *bytes.Buffer) utils.Logger {
 	t.Cleanup(func() { log.SetOutput(originalOutput) })
 	return logger
 }
+
+func parseDatagramFrame(b []byte, typ FrameType, _ protocol.Version) (*DatagramFrame, int, error) {
+	return readDatagramFrame(new(DatagramFrame), b, typ)
+}

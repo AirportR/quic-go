@@ -20,7 +20,8 @@ type datagramQueue struct {
 	sent      chan struct{} // used to notify Add that a datagram was dequeued
 
 	rcvMx    sync.Mutex
-	rcvQueue [][]byte
+	rcvQueue ringbuffer.RingBuffer[[]byte]
+	alloc    func(int) []byte
 	rcvd     chan struct{} // used to notify Receive that a new datagram was received
 
 	closeErr error
@@ -48,6 +49,10 @@ func (h *datagramQueue) Add(f *wire.DatagramFrame) error {
 	h.sendMx.Lock()
 
 	for {
+		if h.closeErr != nil {
+			h.sendMx.Unlock()
+			return h.closeErr
+		}
 		if h.sendQueue.Len() < maxDatagramSendQueueLen {
 			h.sendQueue.PushBack(f)
 			h.sendMx.Unlock()
@@ -91,12 +96,19 @@ func (h *datagramQueue) Pop() {
 
 // HandleDatagramFrame handles a received DATAGRAM frame.
 func (h *datagramQueue) HandleDatagramFrame(f *wire.DatagramFrame) {
-	data := make([]byte, len(f.Data))
-	copy(data, f.Data)
 	var queued bool
 	h.rcvMx.Lock()
-	if len(h.rcvQueue) < maxDatagramRcvQueueLen {
-		h.rcvQueue = append(h.rcvQueue, data)
+	if h.rcvQueue.Len() < maxDatagramRcvQueueLen {
+		n := len(f.Data)
+		var data []byte
+		if h.alloc != nil {
+			data = h.alloc(n)
+		}
+		if len(data) != n || data == nil {
+			data = make([]byte, n)
+		}
+		copy(data, f.Data)
+		h.rcvQueue.PushBack(data[:n:n])
 		queued = true
 		select {
 		case h.rcvd <- struct{}{}:
@@ -113,9 +125,8 @@ func (h *datagramQueue) HandleDatagramFrame(f *wire.DatagramFrame) {
 func (h *datagramQueue) Receive(ctx context.Context) ([]byte, error) {
 	for {
 		h.rcvMx.Lock()
-		if len(h.rcvQueue) > 0 {
-			data := h.rcvQueue[0]
-			h.rcvQueue = h.rcvQueue[1:]
+		if !h.rcvQueue.Empty() {
+			data := h.rcvQueue.PopFront()
 			h.rcvMx.Unlock()
 			return data, nil
 		}
@@ -132,6 +143,12 @@ func (h *datagramQueue) Receive(ctx context.Context) ([]byte, error) {
 }
 
 func (h *datagramQueue) CloseWithError(e error) {
+	// Called by the connection loop after it has stopped packing packets.
+	h.sendMx.Lock()
+	defer h.sendMx.Unlock()
 	h.closeErr = e
 	close(h.closed)
+	for !h.sendQueue.Empty() {
+		releaseDatagram(h.sendQueue.PopFront().ReleasePayload())
+	}
 }

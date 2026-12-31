@@ -663,7 +663,7 @@ func (p *packetPacker) composeNextPacket(
 		if f := p.datagramQueue.Peek(); f != nil {
 			size := f.Length(v)
 			if size <= maxPayloadSize-pl.length { // DATAGRAM frame fits
-				pl.frames = append(pl.frames, ackhandler.Frame{Frame: f})
+				pl.frames = ackhandler.DatagramFrames(f)
 				pl.length += size
 				p.datagramQueue.Pop()
 				p.peekTimes = 0
@@ -672,6 +672,7 @@ func (p *packetPacker) composeNextPacket(
 				// Discard this frame. There's no point in retrying this in the next packet,
 				// as it's unlikely that the available packet size will increase.
 				p.datagramQueue.Pop()
+				releaseDatagram(f.ReleasePayload())
 				p.peekTimes = 0
 			}
 			// If the DATAGRAM frame was too large and the packet contained an ACK, we'll try to send it out later.
@@ -681,6 +682,7 @@ func (p *packetPacker) composeNextPacket(
 					p.datagramQueue.logger.Debugf("Discarded DATAGRAM frame (%d bytes payload)", size)
 				}
 				p.datagramQueue.Pop()
+				releaseDatagram(f.ReleasePayload())
 				p.peekTimes = 0
 			}
 		}
@@ -996,6 +998,9 @@ func (p *packetPacker) appendPacketPayload(raw []byte, pl payload, paddingLen pr
 		raw, err = f.Frame.Append(raw, v)
 		if err != nil {
 			return nil, err
+		}
+		if dg, ok := f.Frame.(*wire.DatagramFrame); ok && dg.Pooled {
+			releaseDatagram(dg.ReleasePayload())
 		}
 	}
 	for _, f := range pl.streamFrames {

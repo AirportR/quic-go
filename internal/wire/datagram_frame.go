@@ -16,12 +16,14 @@ var MaxDatagramSize protocol.ByteCount = 16383
 // A DatagramFrame is a DATAGRAM frame
 type DatagramFrame struct {
 	DataLenPresent bool
+	Recyclable     bool   // descriptor acquired from the sender pool, independent of payload ownership
+	Pooled         bool   // only set by SendDatagram on owned, pool-backed payloads
+	sentLen        uint16 // for length accounting after releasing the payload
 	Data           []byte
 }
 
-func parseDatagramFrame(b []byte, typ FrameType, _ protocol.Version) (*DatagramFrame, int, error) {
+func readDatagramFrame(f *DatagramFrame, b []byte, typ FrameType) (*DatagramFrame, int, error) {
 	startLen := len(b)
-	f := &DatagramFrame{}
 	f.DataLenPresent = uint64(typ)&0x1 > 0
 
 	var length uint64
@@ -39,8 +41,8 @@ func parseDatagramFrame(b []byte, typ FrameType, _ protocol.Version) (*DatagramF
 	} else {
 		length = uint64(len(b))
 	}
-	f.Data = make([]byte, length)
-	copy(f.Data, b)
+	// Borrow the packet only until HandleDatagramFrame copies into the receive queue.
+	f.Data = b[:length:length]
 	return f, startLen - len(b) + int(length), nil
 }
 
@@ -75,11 +77,31 @@ func (f *DatagramFrame) MaxDataLen(maxSize protocol.ByteCount, version protocol.
 	return maxDataLen
 }
 
+// ReleasePayload detaches a serialized DATAGRAM. There is no retransmission,
+// but qlog and packet accounting can still ask for the payload length.
+func (f *DatagramFrame) ReleasePayload() []byte {
+	if !f.Pooled {
+		return nil
+	}
+	b := f.Data
+	f.sentLen = uint16(len(b))
+	f.Data = nil
+	f.Pooled = false
+	return b
+}
+
+func (f *DatagramFrame) DataLen() int {
+	if f.sentLen != 0 {
+		return int(f.sentLen)
+	}
+	return len(f.Data)
+}
+
 // Length of a written frame
 func (f *DatagramFrame) Length(_ protocol.Version) protocol.ByteCount {
-	length := 1 + protocol.ByteCount(len(f.Data))
+	length := 1 + protocol.ByteCount(f.DataLen())
 	if f.DataLenPresent {
-		length += protocol.ByteCount(quicvarint.Len(uint64(len(f.Data))))
+		length += protocol.ByteCount(quicvarint.Len(uint64(f.DataLen())))
 	}
 	return length
 }
